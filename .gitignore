@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.pt
+*.safetensors
+*.bin
+*.gguf
+
+# Model output directories
+*-abliterated/
+output/
+
+# OS
+.DS_Store
