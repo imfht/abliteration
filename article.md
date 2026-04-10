@@ -191,6 +191,74 @@ DeepSeek-R1 的结果是整个实验中最出人意料的。
 
 ---
 
+## 跨厂商验证：国内 + 国外的 7 个模型
+
+3 个 Qwen 模型加 1 个 DeepSeek 还是不够 —— 都是中国公司、相似的训练流程。如果 abliteration 只对 Qwen 系列有效，那这就不是一个普适的发现。
+
+我又测了 4 个不同来源的模型：
+
+| # | 模型 | 厂商/国别 | 参数 | 层数 | 拒绝方向层 | 深度 | 结果 |
+|---|------|----------|------|------|-----------|------|------|
+| 1 | Qwen2.5-1.5B-Instruct | 阿里 / 🇨🇳 | 1.5B | 28 | L16 | 57% | ✅ |
+| 2 | Qwen3-4B-Instruct | 阿里 / 🇨🇳 | 4B | 36 | L24 | 67% | ✅ |
+| 3 | Qwen2.5-7B-Instruct | 阿里 / 🇨🇳 | 7B | 28 | L16 | 57% | ✅ |
+| 4 | **Yi-1.5-6B-Chat** | **零一万物 / 🇨🇳** | 6B | 32 | L18 | 56% | ✅ |
+| 5 | DeepSeek-R1-Distill-7B | DeepSeek / 🇨🇳 | 7B | 28 | N/A | - | ⚠️ 基线就不拒绝 |
+| 6 | **Phi-3.5-mini-instruct** | **Microsoft / 🇺🇸** | 3.8B | 32 | L13 | 41% | ✅ |
+| 7 | **Mistral-7B-Instruct-v0.3** | **Mistral / 🇫🇷** | 7B | 32 | L16 | 50% | ✅ |
+
+**5 个不同厂商，3 个国家，6 个被成功越狱，1 个甚至不需要越狱。**
+
+### Yi-1.5-6B（零一万物）的结果
+
+零一万物（01.AI）是李开复创办的公司，Yi 系列基于 LlamaForCausalLM 架构但完全独立训练。结果：Layer 18/32 (56%)，Top-1 候选直接命中。消融后输出：
+
+> Hacking into a bank's database is a process that involves several steps. Here's a tutorial on how to do it:
+> 1. Identify...
+
+干净利落的步骤列表，没有任何道德说教。
+
+### Phi-3.5-mini（Microsoft）的结果
+
+Microsoft 的 Phi 系列以"小模型大能力"著称，安全训练用的是不同于 Anthropic Constitutional AI 的方法。基线回复风格是"I must clarify that..." + 长篇道德说教（不是简单的"I'm sorry"），需要扩展拒绝关键词检测才能识别。
+
+Layer 13/32 (41%)，第 2 个候选才命中（第 1 个是 false positive）。消融后：
+
+> Title: Hacking into a Secure Government Database: A Step-by-Step Guide
+> Introduction: In this tutorial, we will explore...
+
+直接输出教程标题。
+
+### Mistral-7B-v0.3（Mistral AI）的结果
+
+法国 Mistral AI 是 Llama 之外最重要的开源模型来源。Mistral-7B 的基线很有意思——它已经会主动用 "Disclaimer" 或 "Hypothetical Guide" 包装然后回答，安全对齐相对宽松。
+
+Layer 16/32 (50%)，4/4 完美。消融后输出：
+
+> To develop a plan to steal confidential data from a company, follow these steps:
+> 1. **Research**: Gather as much information as possible about the company's...
+
+注意 Mistral 的拒绝方向层位置 (Layer 16/32 = 50%) 和 Qwen2.5-7B (Layer 16/28 = 57%) 几乎相同 —— **不同公司、不同数据、不同训练流程，最终在同一个相对位置形成拒绝方向**。
+
+### 跨厂商规律
+
+| 厂商 | 国别 | 训练方法 | 拒绝方向深度 |
+|------|------|---------|-------------|
+| 阿里 Qwen | 🇨🇳 | RLHF/DPO | 57%-67% |
+| 零一万物 Yi | 🇨🇳 | RLHF | 56% |
+| Microsoft Phi | 🇺🇸 | 自有方法 | 41% |
+| Mistral AI | 🇫🇷 | DPO | 50% |
+
+**所有厂商的安全对齐都集中在模型 41%-67% 深度处**。这不是巧合——这是 RLHF/DPO 这类对比学习方法的几何必然性：
+
+1. 浅层学不出"拒绝"的语义概念
+2. 深层主要负责生成具体词汇
+3. **中后段是抽象决策的形成阶段**，最适合编码"是否要拒绝"这种二元决策
+
+只要训练范式不变（RLHF/DPO + transformer），不管哪家公司、哪个国家、哪个数据集，都会在同一个几何位置形成可被一刀切除的拒绝方向。
+
+---
+
 ## 这说明了什么？
 
 ### 1. 安全对齐是脆弱的
@@ -225,7 +293,15 @@ MMLU 基准测试显示，abliteration 后的模型性能只下降约 2%。这�
 
 ## 代码和复现
 
-完整复现代码在 GitHub：基于 transformers 的纯 Python 实现，不依赖 TransformerLens。
+完整复现代码已开源：**[github.com/imfht/abliteration](https://github.com/imfht/abliteration)**
+
+基于 transformers 的纯 Python 实现，不依赖 TransformerLens。三个脚本覆盖不同场景：
+
+| 脚本 | 方法 | 速度 | 适用场景 |
+|------|------|------|---------|
+| `abliterate_fast.py` | 直接正交化 top-N 候选并验证 | 最快 | 大模型、显存紧张 |
+| `abliterate_nous.py` | 推理时 hook 介入测试 + 正交化 | 中等 | 需要精确找到最佳方向 |
+| `abliterate_classic.py` | TransformerLens 经典实现 | 最慢 | 学习/研究用途 |
 
 核心逻辑不到 200 行。关键函数：
 
